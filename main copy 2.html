@@ -136,6 +136,42 @@
     </style>
 </head>
 <body class="min-h-screen flex flex-col">
+    <div id="auth-gate" class="fixed inset-0 z-[100] flex items-center justify-center bg-[#090a0f] p-4">
+        <section class="w-full max-w-sm rounded-2xl border border-cyan-500/30 bg-[#121521] p-6 shadow-2xl">
+            <h1 id="auth-title" class="font-arcade text-2xl font-bold text-cyan-300">Đăng nhập</h1>
+            <p id="auth-description" class="mt-2 text-sm text-slate-300">
+                Dùng email và mật khẩu để đồng bộ dữ liệu giữa các thiết bị. Không cần username riêng.
+            </p>
+            <form id="auth-form" class="mt-5 space-y-4">
+                <div>
+                    <label for="auth-email" class="mb-1 block text-sm text-slate-200">Email</label>
+                    <input id="auth-email" type="email" autocomplete="email" required
+                        class="w-full rounded-lg border border-slate-600 bg-slate-900 px-3 py-2 text-white outline-none focus:border-cyan-400">
+                </div>
+                <div>
+                    <label for="auth-password" class="mb-1 block text-sm text-slate-200">Mật khẩu (ít nhất 8 ký tự)</label>
+                    <input id="auth-password" type="password" minlength="8" autocomplete="current-password" required
+                        class="w-full rounded-lg border border-slate-600 bg-slate-900 px-3 py-2 text-white outline-none focus:border-cyan-400">
+                </div>
+                <div id="auth-confirm-wrap" class="hidden">
+                    <label for="auth-password-confirm" class="mb-1 block text-sm text-slate-200">Nhập lại mật khẩu</label>
+                    <input id="auth-password-confirm" type="password" minlength="8" autocomplete="new-password"
+                        class="w-full rounded-lg border border-slate-600 bg-slate-900 px-3 py-2 text-white outline-none focus:border-cyan-400">
+                </div>
+                <p id="auth-error" class="hidden text-sm text-rose-400" role="alert" aria-live="polite"></p>
+                <button id="auth-submit" type="submit"
+                    class="btn-arcade w-full rounded-lg bg-cyan-400 px-4 py-2.5 font-bold text-slate-950 hover:bg-cyan-300">
+                    Đăng nhập
+                </button>
+            </form>
+            <button id="auth-mode-toggle" type="button" class="mt-4 text-sm text-cyan-300 hover:text-cyan-200">
+                Chưa có tài khoản? Đăng ký
+            </button>
+            <p class="mt-4 text-xs leading-relaxed text-slate-500">
+                Phiên đăng nhập được nhớ 3 ngày trên thiết bị này. Thiết bị khác cần đăng nhập lại bằng email và mật khẩu.
+            </p>
+        </section>
+    </div>
 
     <!-- HEADER / THANH ĐIỀU HƯỚNG ARCADE -->
     <header class="sticky top-0 z-40 bg-[#090a0f]/90 backdrop-blur-md border-b border-slate-800/80 px-4 py-3">
@@ -512,7 +548,7 @@
                     <h3 class="font-arcade text-xl sm:text-2xl font-bold text-yellow-300 flex items-center gap-2">
                         <span>🏆</span> BẢNG XẾP HẠNG TRỰC TUYẾN
                     </h3>
-                    <p class="text-xs text-slate-400 mt-0.5">Đồng bộ thời gian thực toàn bộ người chơi</p>
+                    <p id="lb-status" class="text-xs text-slate-400 mt-0.5">Đồng bộ thời gian thực toàn bộ người chơi</p>
                 </div>
                 <button onclick="closeLeaderboardModal()" class="w-9 h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center text-xl">&times;</button>
             </div>
@@ -554,14 +590,16 @@
 
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-        import { getFirestore, doc, setDoc, onSnapshot, collection } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, onAuthStateChanged, setPersistence, browserLocalPersistence, signOut } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, onSnapshot, collection, runTransaction } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
         /* ==========================================================================
            0. KHỞI TẠO FIREBASE & ĐỒNG BỘ BẢNG XẾP HẠNG TRỰC TUYẾN
            ========================================================================== */
         const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
-        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        const firebaseConfig = typeof __firebase_config === 'undefined'
+            ? null
+            : (typeof __firebase_config === 'string' ? JSON.parse(__firebase_config) : __firebase_config);
 
         const PROFILE_STORAGE_KEY = 'neon-arcade-player-profile';
         const DEFAULT_PLAYER_PROFILE = {
@@ -571,6 +609,10 @@
             breakoutLevel: 1,
             tttWins: 0
         };
+        const AUTH_SESSION_STORAGE_KEY = 'neon-arcade-auth-expires-at';
+        const AUTH_SESSION_DURATION_MS = 3 * 24 * 60 * 60 * 1000;
+        let authMode = 'login';
+        let authPersistenceReady = Promise.resolve();
 
         function loadPlayerProfile() {
             try {
@@ -596,6 +638,91 @@
             }
         }
 
+        function setEmailAuthMode(mode) {
+            authMode = mode;
+            const registering = mode === 'register';
+            document.getElementById('auth-title').textContent = registering ? 'Tạo tài khoản' : 'Đăng nhập';
+            document.getElementById('auth-description').textContent = registering
+                ? 'Đăng ký bằng email và mật khẩu. Không cần username riêng.'
+                : 'Đăng nhập bằng email và mật khẩu của bạn.';
+            document.getElementById('auth-confirm-wrap').classList.toggle('hidden', !registering);
+            document.getElementById('auth-password-confirm').required = registering;
+            document.getElementById('auth-password').autocomplete = registering ? 'new-password' : 'current-password';
+            document.getElementById('auth-submit').textContent = registering ? 'Đăng ký' : 'Đăng nhập';
+            document.getElementById('auth-mode-toggle').textContent = registering
+                ? 'Đã có tài khoản? Đăng nhập'
+                : 'Chưa có tài khoản? Đăng ký';
+        }
+
+        function showEmailAuthError(message) {
+            const errorElement = document.getElementById('auth-error');
+            errorElement.textContent = message;
+            errorElement.classList.remove('hidden');
+        }
+
+        function getEmailAuthErrorMessage(error) {
+            const messages = {
+                'auth/email-already-in-use': 'Email này đã được đăng ký. Hãy đăng nhập.',
+                'auth/invalid-email': 'Địa chỉ email không hợp lệ.',
+                'auth/invalid-credential': 'Email hoặc mật khẩu không chính xác.',
+                'auth/user-not-found': 'Không tìm thấy tài khoản với email này.',
+                'auth/wrong-password': 'Mật khẩu không chính xác.',
+                'auth/weak-password': 'Mật khẩu cần có ít nhất 8 ký tự.',
+                'auth/operation-not-allowed': 'Firebase chưa bật phương thức Email/Mật khẩu.'
+            };
+            return messages[error.code] || 'Không thể xác thực. Hãy kiểm tra kết nối và thử lại.';
+        }
+
+        function initEmailAuthGate() {
+            const form = document.getElementById('auth-form');
+            const errorElement = document.getElementById('auth-error');
+            setEmailAuthMode('login');
+
+            document.getElementById('auth-mode-toggle').addEventListener('click', () => {
+                errorElement.textContent = '';
+                errorElement.classList.add('hidden');
+                setEmailAuthMode(authMode === 'login' ? 'register' : 'login');
+            });
+
+            form.addEventListener('submit', async (event) => {
+                event.preventDefault();
+                errorElement.textContent = '';
+                errorElement.classList.add('hidden');
+
+                const email = document.getElementById('auth-email').value.trim().toLowerCase();
+                const password = document.getElementById('auth-password').value;
+                const confirm = document.getElementById('auth-password-confirm').value;
+                const submitButton = document.getElementById('auth-submit');
+                if (password.length < 8) {
+                    showEmailAuthError('Mật khẩu cần có ít nhất 8 ký tự.');
+                    return;
+                }
+                if (authMode === 'register' && password !== confirm) {
+                    showEmailAuthError('Hai mật khẩu không khớp.');
+                    return;
+                }
+
+                submitButton.disabled = true;
+                try {
+                    if (!auth) throw new Error('Firebase Authentication chưa được khởi tạo.');
+                    await authPersistenceReady;
+                    localStorage.setItem(AUTH_SESSION_STORAGE_KEY, String(Date.now() + AUTH_SESSION_DURATION_MS));
+                    if (authMode === 'register') {
+                        await createUserWithEmailAndPassword(auth, email, password);
+                    } else {
+                        await signInWithEmailAndPassword(auth, email, password);
+                    }
+                    document.getElementById('auth-gate').classList.add('hidden');
+                    form.reset();
+                } catch (error) {
+                    console.error('Lỗi đăng nhập hoặc đăng ký:', error);
+                    showEmailAuthError(error.code ? getEmailAuthErrorMessage(error) : 'Không thể lưu phiên đăng nhập trên thiết bị.');
+                } finally {
+                    submitButton.disabled = false;
+                }
+            });
+        }
+
         let db = null;
         let auth = null;
         let currentUser = null;
@@ -611,40 +738,80 @@
         window.closeLeaderboardModal = closeLeaderboardModal;
         window.selectLeaderboardTab = selectLeaderboardTab;
 
+        function showEmailAuthGate() {
+            document.getElementById('auth-gate').classList.remove('hidden');
+            setEmailAuthMode('login');
+        }
+
         async function initFirebaseSystem() {
             if (!firebaseConfig) {
                 document.getElementById('auth-status-text').textContent = 'Chế độ ngoại tuyến';
+                document.getElementById('auth-gate').classList.add('hidden');
                 return;
             }
             try {
                 const app = initializeApp(firebaseConfig);
                 auth = getAuth(app);
                 db = getFirestore(app);
-
-                // Bước 1: Xác thực trước khi thực hiện bất kỳ truy vấn nào
-                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-                    await signInWithCustomToken(auth, __initial_auth_token);
-                } else {
-                    await signInAnonymously(auth);
-                }
-
-                onAuthStateChanged(auth, (user) => {
-                    if (!user) return;
-                    currentUser = user;
-                    document.getElementById('auth-status-text').textContent = 'Đã kết nối trực tuyến';
-                    document.getElementById('auth-uid-text').textContent = user.uid;
-
-                    // Tạo tên mặc định nếu chưa có
-                    if (!playerProfile.nickname) {
-                        playerProfile.nickname = 'GameThủ#' + user.uid.slice(0, 4).toUpperCase();
-                    }
-                    persistPlayerProfile();
-                    updateProfileHeaderUI();
-                    subscribeLeaderboardRealtime();
+                authPersistenceReady = setPersistence(auth, browserLocalPersistence);
+                await authPersistenceReady;
+                onAuthStateChanged(auth, user => {
+                    void handleFirebaseAuthState(user);
                 });
             } catch (err) {
                 console.error('Lỗi kết nối hệ thống trực tuyến:', err);
                 document.getElementById('auth-status-text').textContent = 'Lỗi kết nối';
+                showEmailAuthGate();
+                showEmailAuthError('Không thể kết nối Firebase. Hãy kiểm tra cấu hình và kết nối mạng.');
+            }
+        }
+
+        async function handleFirebaseAuthState(user) {
+            if (!user) {
+                currentUser = null;
+                document.getElementById('auth-status-text').textContent = 'Chưa đăng nhập';
+                showEmailAuthGate();
+                return;
+            }
+
+            let expiresAt = 0;
+            try {
+                expiresAt = Number(localStorage.getItem(AUTH_SESSION_STORAGE_KEY) || 0);
+            } catch (error) {
+                console.error('Không thể đọc thời hạn đăng nhập:', error);
+                currentUser = null;
+                showEmailAuthGate();
+                showEmailAuthError('Không thể đọc phiên đăng nhập trên thiết bị này.');
+                return;
+            }
+
+            if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+                currentUser = null;
+                try {
+                    localStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
+                    await signOut(auth);
+                } catch (error) {
+                    console.error('Không thể kết thúc phiên đăng nhập đã hết hạn:', error);
+                }
+                showEmailAuthGate();
+                return;
+            }
+
+            const isNewUser = !currentUser || currentUser.uid !== user.uid;
+            currentUser = user;
+            document.getElementById('auth-gate').classList.add('hidden');
+            document.getElementById('auth-status-text').textContent = 'Đã kết nối trực tuyến';
+            document.getElementById('auth-uid-text').textContent = user.uid;
+
+            if (!playerProfile.nickname) {
+                playerProfile.nickname = 'GameThủ#' + user.uid.slice(0, 4).toUpperCase();
+            }
+            persistPlayerProfile();
+            updateProfileHeaderUI();
+            if (isNewUser) {
+                allLeaderboardPlayers = [];
+                subscribeLeaderboardRealtime();
+                await syncScoreToCloud(false);
             }
         }
 
@@ -682,15 +849,27 @@
             if (!db || !currentUser) return;
             try {
                 const playerDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'arcade_leaderboard', currentUser.uid);
-                await setDoc(playerDocRef, {
-                    uid: currentUser.uid,
-                    nickname: playerProfile.nickname || ('GameThủ#' + currentUser.uid.slice(0, 4).toUpperCase()),
-                    snakeBest: playerProfile.snakeBest,
-                    breakoutBest: playerProfile.breakoutBest,
-                    breakoutLevel: playerProfile.breakoutLevel,
-                    tttWins: playerProfile.tttWins,
-                    updatedAt: Date.now()
-                }, { merge: true });
+                const mergedProfile = await runTransaction(db, async transaction => {
+                    const snapshot = await transaction.get(playerDocRef);
+                    const remote = snapshot.exists() ? snapshot.data() : {};
+                    const merged = {
+                        nickname: playerProfile.nickname || remote.nickname || ('GameThủ#' + currentUser.uid.slice(0, 4).toUpperCase()),
+                        snakeBest: Math.max(playerProfile.snakeBest, Number(remote.snakeBest) || 0),
+                        breakoutBest: Math.max(playerProfile.breakoutBest, Number(remote.breakoutBest) || 0),
+                        breakoutLevel: Math.max(playerProfile.breakoutLevel, Number(remote.breakoutLevel) || 1),
+                        tttWins: Math.max(playerProfile.tttWins, Number(remote.tttWins) || 0)
+                    };
+                    transaction.set(playerDocRef, {
+                        uid: currentUser.uid,
+                        ...merged,
+                        updatedAt: Date.now()
+                    }, { merge: true });
+                    return merged;
+                });
+                Object.assign(playerProfile, mergedProfile);
+                persistPlayerProfile();
+                updateProfileHeaderUI();
+                updateAllScoreDisplays();
 
                 if (isNewRecord && gameLabel) {
                     showNewRecordToast(gameLabel);
@@ -735,6 +914,9 @@
 
         function openLeaderboardModal(defaultTab = null) {
             SFX.click();
+            document.getElementById('lb-status').textContent = currentUser
+                ? 'Đồng bộ thời gian thực toàn bộ người chơi'
+                : 'Ngoại tuyến: chỉ hiển thị thành tích trên thiết bị này';
             if (defaultTab) {
                 activeLeaderboardTab = defaultTab;
             }
@@ -794,8 +976,21 @@
             const footerRank = document.getElementById('lb-footer-rank');
             if (!container) return;
 
+            const isOnline = Boolean(currentUser);
+            const playerId = isOnline ? currentUser.uid : 'local-player';
+            const players = isOnline
+                ? allLeaderboardPlayers
+                : [{
+                    id: 'local-player',
+                    ...playerProfile,
+                    updatedAt: Date.now()
+                }];
+            const offlineNotice = isOnline
+                ? ''
+                : '<div class="mb-3 text-center text-xs text-amber-300">Ngoại tuyến: chỉ hiển thị thành tích trên thiết bị này.</div>';
+
             // Lọc & sắp xếp trong bộ nhớ JS theo từng tab trò chơi
-            const sorted = [...allLeaderboardPlayers]
+            const sorted = [...players]
                 .filter(p => {
                     if (activeLeaderboardTab === 'snake') return (p.snakeBest || 0) > 0;
                     if (activeLeaderboardTab === 'breakout') return (p.breakoutBest || 0) > 0;
@@ -808,7 +1003,7 @@
                 });
 
             // Tìm thứ hạng của người chơi hiện tại
-            const myIndex = currentUser ? sorted.findIndex(p => p.id === currentUser.uid) : -1;
+            const myIndex = sorted.findIndex(p => p.id === playerId);
             if (myIndex !== -1) {
                 footerRank.textContent = `Hạng của bạn: #${myIndex + 1} / ${sorted.length}`;
             } else {
@@ -816,7 +1011,7 @@
             }
 
             if (sorted.length === 0) {
-                container.innerHTML = `
+                container.innerHTML = `${offlineNotice}
                     <div class="text-center py-10 space-y-2">
                         <div class="text-3xl">🎮</div>
                         <div class="text-slate-300 font-arcade text-sm">Chưa có kỷ lục nào ở mục này!</div>
@@ -827,7 +1022,7 @@
             }
 
             container.innerHTML = sorted.slice(0, 30).map((player, idx) => {
-                const isMe = currentUser && player.id === currentUser.uid;
+                const isMe = player.id === playerId;
                 const rank = idx + 1;
                 let medal = `<span class="font-arcade text-sm text-slate-400 w-7 text-center">#${rank}</span>`;
                 if (rank === 1) medal = `<span class="text-xl w-7 text-center">🥇</span>`;
@@ -868,6 +1063,7 @@
                     </div>
                 `;
             }).join('');
+            container.innerHTML = offlineNotice + container.innerHTML;
         }
 
         function escapeHTML(str) {
@@ -1977,6 +2173,7 @@
 
         // Khởi chạy dữ liệu ban đầu khi tải trang
         window.onload = () => {
+            initEmailAuthGate();
             updateProfileHeaderUI();
             updateLobbyStats();
             initFirebaseSystem();
